@@ -114,6 +114,7 @@
   <div class="row">
     <button id="btnSmooth" title="Blend each segment into its neighbours">Smooth</button>
     <button id="btnTint" title="Faintly show the palette on unlit segments">Tint</button>
+    <button id="btnSpiral" class="on" title="Show the spiral line. Off: the rings flow into each other (S)">Spiral</button>
   </div>
   <div class="row">
     <button id="btnTheme">Dark</button>
@@ -134,7 +135,7 @@
     <div class="slider"><span>Tuning (A4)</span><output id="oA4"></output>
       <input id="a4" type="range" min="415" max="466" value="440"></div>
   </details>
-  <div class="hint"><kbd>H</kbd> hide panel · <kbd>F</kbd> fullscreen · <kbd>M</kbd> notes/spectrum · <kbd>C</kbd> next colours · <kbd>G</kbd> smooth · <kbd>R</kbd> reverse</div>
+  <div class="hint"><kbd>H</kbd> hide panel · <kbd>F</kbd> fullscreen · <kbd>M</kbd> notes/spectrum · <kbd>C</kbd> next colours · <kbd>G</kbd> smooth · <kbd>R</kbd> reverse · <kbd>S</kbd> spiral</div>
   <div class="meter" id="meter"></div>
 </div>
 <div class="readout" id="readout"></div>
@@ -199,14 +200,14 @@ const smoothOn = () => state.smooth && scheme().smooth;
 
 // ---------------------------------------------------------------- state
 const saved = JSON.parse(localStorage.getItem("spiral-viz") || "{}");
-const state = Object.assign({ mode: "notes", labels: true, dark: false, scheme: "chromatic", smooth: false, tint: false, reverse: false, custom: {} }, saved);
+const state = Object.assign({ mode: "notes", labels: true, dark: false, scheme: "chromatic", smooth: false, tint: false, reverse: false, spiral: true, custom: {} }, saved);
 const save = () => localStorage.setItem("spiral-viz", JSON.stringify(
-  { labels: state.labels, dark: state.dark, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse, custom: state.custom }));
+  { labels: state.labels, dark: state.dark, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse, spiral: state.spiral, custom: state.custom }));
 let ctx = null, analyser = null, tap = null, recAudio = null, timeBuf = null, engine = null, source = null, stream = null;
 const tracker = new NoteEngine.NoteTracker(KEYS);
 // spectrum mode: per-band values 0..1 and the running peak they're normalised to
 const spec = { perKey: 3, range: 30, vals: new Float32Array(0), refDb: -100, paths: [], rgb: [] };
-const specLayer = document.createElement("canvas");
+const glowLayer = document.createElement("canvas"); // dark mode: bands drawn here, then glowed
 const display = new Float32Array(KEYS);
 
 // ---------------------------------------------------------------- geometry
@@ -214,7 +215,7 @@ const display = new Float32Array(KEYS);
 // the arm at angle t and the arm one turn further out, as in spiral.py.
 const canvas = $("c"), g = canvas.getContext("2d");
 const staticLayer = document.createElement("canvas");
-let segPaths = [], segCentres = [], segFill = [], segSolid = [], view = { s: 1, ox: 0, oy: 0, dpr: 1 };
+let segPaths = [], segCentres = [], segRGB = [], segSolid = [], segGrad = [], gradCache = [], view = { s: 1, ox: 0, oy: 0, dpr: 1 };
 
 function world(t) { const r = t / TAU; return [r * Math.cos(t), r * Math.sin(t)]; }
 // Manim rotated the group by 270°; (x, y) → (y, −x), then flip y for screen.
@@ -242,7 +243,7 @@ function layout() {
   const s = Math.min(W / (maxX - minX), H / (maxY - minY)) * 0.9 * dpr;
   view = { s, dpr, ox: (W * dpr) / 2 - ((minX + maxX) / 2) * s, oy: (H * dpr) / 2 - ((minY + maxY) / 2) * s };
 
-  specLayer.width = canvas.width; specLayer.height = canvas.height;
+  glowLayer.width = canvas.width; glowLayer.height = canvas.height;
   segPaths = []; segCentres = [];
   for (let i = 0; i < KEYS; i++) {
     const [t0, t1] = tRange(i - 0.5, i + 0.5);
@@ -278,20 +279,23 @@ function buildSpectrumPaths() {
 
 function buildColours() {
   const sc = scheme(), smooth = smoothOn(), [cx, cy] = toScreen([0, 0]);
-  segSolid = []; segFill = [];
+  segRGB = []; segSolid = []; segGrad = []; gradCache = [];
   for (let i = 0; i < KEYS; i++) {
-    segSolid.push(rgb(sc.at(i)));
-    if (!smooth) { segFill.push(segSolid[i]); continue; }
+    segRGB.push(sc.at(i));
+    segSolid.push(rgb(segRGB[i]));
+    if (!smooth) { segGrad.push(null); continue; }
     // Segment i spans spiral angles t0..t1. Spiral angle t points along screen
     // angle π/2 − t (π/2 + t when mirrored), and conic gradients sweep with
     // increasing screen angle, so start from whichever end comes first.
     const [t0, t1] = tRange(i - 0.5, i + 0.5), steps = 8, span = TAU / SEGS;
-    const grad = g.createConicGradient(state.reverse ? Math.PI / 2 + t0 : Math.PI / 2 - t1, cx, cy);
+    // Kept as a recipe: the gradient is rebuilt each frame with its colours
+    // mixed toward the background by the segment's current intensity.
+    const grad = { start: state.reverse ? Math.PI / 2 + t0 : Math.PI / 2 - t1, cx, cy, stops: [] };
     for (let k = 0; k <= steps; k++) {
       const t = state.reverse ? t0 + (k / steps) * span : t1 - (k / steps) * span;
-      grad.addColorStop(k / steps / SEGS, rgb(sc.at(pOfT(t))));
+      grad.stops.push([k / steps / SEGS, sc.at(pOfT(t))]);
     }
-    segFill.push(grad);
+    segGrad.push(grad);
   }
   // spectrum band colours: band j sits at pitch (j+½)/R − ½ (key centres on whole numbers)
   const R = spec.perKey;
@@ -317,6 +321,7 @@ function updateSwatch() {
     : "Not available: neighbouring keys in this scheme have unrelated colours";
   $("btnSmooth").classList.toggle("on", smoothOn());
   $("btnTint").classList.toggle("on", state.tint);
+  $("btnSpiral").classList.toggle("on", state.spiral);
 }
 
 function drawStatic() {
@@ -324,9 +329,11 @@ function drawStatic() {
   c.clearRect(0, 0, staticLayer.width, staticLayer.height);
   const css = getComputedStyle(document.body);
   // spiral arm
-  c.beginPath();
-  for (let t = 0; t <= (LOOPS + 1) * TAU; t += 0.01) { const [x, y] = toScreen(world(t)); t ? c.lineTo(x, y) : c.moveTo(x, y); }
-  c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = Math.max(1, s * 0.018); c.lineJoin = "round"; c.stroke();
+  if (state.spiral) {
+    c.beginPath();
+    for (let t = 0; t <= (LOOPS + 1) * TAU; t += 0.01) { const [x, y] = toScreen(world(t)); t ? c.lineTo(x, y) : c.moveTo(x, y); }
+    c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = Math.max(1, s * 0.018); c.lineJoin = "round"; c.stroke();
+  }
   if (!state.labels) return;
   // labels, running radially and flipped so none are upside down
   c.fillStyle = css.getPropertyValue("--ink"); c.textAlign = "center"; c.textBaseline = "middle";
@@ -379,22 +386,53 @@ function updateSpectrum(db, dt) {
   }
 }
 
-function drawSpectrum() {
+// Bands (key segments or spectrum slices) are painted opaque, pre-mixed with
+// the background (colour·v + background·(1−v)), and stroked in their own
+// colour as well as filled. Neighbours then overlap by a hair instead of
+// leaving faint anti-aliasing seams, so the rings join up seamlessly when the
+// spiral line is hidden.
+function mixRGB(col, v, bg) {
+  return `rgb(${bg[0] + (col[0] - bg[0]) * v},${bg[1] + (col[1] - bg[1]) * v},${bg[2] + (col[2] - bg[2]) * v})`;
+}
+
+function drawBands() {
   const bg = state.dark ? [12, 12, 16] : [255, 255, 255];
   const floor = state.tint ? (state.dark ? 0.1 : 0.14) : 0;
-  const c = state.dark ? specLayer.getContext("2d") : g;
-  if (state.dark) c.clearRect(0, 0, specLayer.width, specLayer.height);
-  for (let j = 0; j < spec.vals.length; j++) {
-    const v = Math.max(spec.vals[j], floor);
-    if (v < 0.01) continue;
-    const col = spec.rgb[j];
-    c.fillStyle = `rgb(${bg[0] + (col[0] - bg[0]) * v},${bg[1] + (col[1] - bg[1]) * v},${bg[2] + (col[2] - bg[2]) * v})`;
-    c.fill(spec.paths[j]);
+  const c = state.dark ? glowLayer.getContext("2d") : g;
+  if (state.dark) c.clearRect(0, 0, glowLayer.width, glowLayer.height);
+  c.lineWidth = 1.5 * view.dpr; c.lineJoin = "round";
+  const paint = (path, style) => { c.fillStyle = c.strokeStyle = style; c.fill(path); c.stroke(path); };
+
+  if (state.mode === "spectrum") {
+    for (let j = 0; j < spec.vals.length; j++) {
+      const v = Math.max(spec.vals[j], floor);
+      if (v >= 0.01) paint(spec.paths[j], mixRGB(spec.rgb[j], v, bg));
+    }
+  } else {
+    for (let i = 0; i < KEYS; i++) {
+      const v = Math.min(1, Math.max(display[i], floor));
+      if (v < 0.01) continue;
+      const gr = segGrad[i];
+      let style;
+      if (gr) {
+        // rebuilding 84 gradients every frame is costly, so reuse a segment's
+        // gradient until its intensity moves by more than 1/128
+        const q = Math.round(v * 128), hit = gradCache[i];
+        if (hit && hit.q === q) style = hit.style;
+        else {
+          style = c.createConicGradient(gr.start, gr.cx, gr.cy);
+          for (const [off, col] of gr.stops) style.addColorStop(off, mixRGB(col, q / 128, bg));
+          gradCache[i] = { q, style };
+        }
+      } else style = mixRGB(segRGB[i], v, bg);
+      paint(segPaths[i], style);
+    }
   }
+
   if (state.dark) { // soft glow: a blurred copy added underneath
     g.globalCompositeOperation = "lighter";
-    g.filter = `blur(${10 * view.dpr}px)`; g.drawImage(specLayer, 0, 0);
-    g.filter = "none"; g.drawImage(specLayer, 0, 0);
+    g.filter = `blur(${(state.mode === "spectrum" ? 10 : 14) * view.dpr}px)`; g.drawImage(glowLayer, 0, 0);
+    g.filter = "none"; g.drawImage(glowLayer, 0, 0);
     g.globalCompositeOperation = "source-over";
   }
 }
@@ -402,18 +440,7 @@ function drawSpectrum() {
 function draw() {
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, canvas.width, canvas.height);
-  if (state.mode === "spectrum") { drawSpectrum(); g.drawImage(staticLayer, 0, 0); updateReadout(); return; }
-  if (state.dark) g.globalCompositeOperation = "lighter";
-  const floor = state.tint ? (state.dark ? 0.1 : 0.14) : 0;
-  for (let i = 0; i < KEYS; i++) {
-    const v = Math.max(display[i], floor);
-    if (v < 0.01) continue;
-    g.globalAlpha = Math.min(1, v);
-    g.fillStyle = segFill[i];
-    if (state.dark) { g.shadowColor = segSolid[i]; g.shadowBlur = v > floor ? 24 * view.dpr * v : 0; }
-    g.fill(segPaths[i]);
-  }
-  g.globalAlpha = 1; g.shadowBlur = 0; g.globalCompositeOperation = "source-over";
+  drawBands();
   g.drawImage(staticLayer, 0, 0);
   updateReadout();
 }
@@ -695,6 +722,8 @@ SCHEMES.forEach((x) => $("scheme").add(new Option(x.name, x.id)));
 $("scheme").onchange = (e) => { state.scheme = e.target.value; applyLook(); };
 $("btnSmooth").onclick = () => { state.smooth = !state.smooth; applyLook(); };
 $("btnTint").onclick = () => { state.tint = !state.tint; applyLook(); };
+const toggleSpiral = () => { state.spiral = !state.spiral; applyLook(); };
+$("btnSpiral").onclick = toggleSpiral;
 $("btnTheme").onclick = () => { state.dark = !state.dark; applyLook(); };
 $("btnLabels").onclick = () => { state.labels = !state.labels; applyLook(); };
 const toggleReverse = () => { state.reverse = !state.reverse; layout(); applyLook(); };
@@ -713,6 +742,7 @@ addEventListener("keydown", (e) => {
     state.scheme = SCHEMES[(i + (e.shiftKey ? SCHEMES.length - 1 : 1)) % SCHEMES.length].id; applyLook();
   } else if (k === "g") { state.smooth = !state.smooth; applyLook(); }
   else if (k === "r") toggleReverse();
+  else if (k === "s") toggleSpiral();
 });
 
 function applySettings() {
