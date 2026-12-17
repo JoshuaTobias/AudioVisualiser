@@ -34,6 +34,14 @@
   select:focus-visible { outline: 2px solid #4b8bff; outline-offset: 1px; }
   button:disabled { opacity: .4; cursor: default; filter: none; }
   .swatch { height: 8px; border-radius: 4px; margin: -2px 0 6px; }
+  .stop-editor { margin: 0 0 6px; }
+  .stops { display: flex; gap: 4px; margin-bottom: 6px; }
+  .stops input[type=color] { flex: 1; min-width: 0; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+  .stops input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+  .stops input[type=color]::-webkit-color-swatch { border: 1px solid var(--panel-border); border-radius: 6px; }
+  .stops input[type=color]::-moz-color-swatch { border: 1px solid var(--panel-border); border-radius: 6px; }
+  .stop-editor .row { margin-bottom: 0; }
+  .stop-editor button { padding: 4px 6px; font-size: 12px; }
   .scheme-note { color: var(--muted); font-size: 11px; margin: 0 0 9px; min-height: 14px; }
   button.icon { flex: 0 0 34px; }
   button.rec::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
@@ -93,6 +101,15 @@
     <select id="scheme" title="Colour scheme" aria-label="Colour scheme"></select>
   </div>
   <div class="swatch" id="swatch"></div>
+  <div class="stop-editor" id="stopEditor" hidden>
+    <div class="stops" id="stops"></div>
+    <div class="row">
+      <button id="stopAdd" title="Add a colour">+ Colour</button>
+      <button id="stopRemove" title="Remove a colour">&minus; Colour</button>
+      <button id="stopFlip" title="Reverse the colour order">Flip</button>
+      <button id="stopReset" title="Back to the default colours">Reset</button>
+    </div>
+  </div>
   <div class="scheme-note" id="schemeNote"></div>
   <div class="row">
     <button id="btnSmooth" title="Blend each segment into its neighbours">Smooth</button>
@@ -147,7 +164,6 @@ function ramp(stops, x, cyclic) {
 const pcC = (p) => mod(Math.round(p) + 9, 12); // pitch class counted from C
 const SCRIABIN = ["#ff0000", "#8a2be2", "#ffd400", "#b0508c", "#7ec8eb", "#a50021",
                   "#3d6bff", "#ff8c00", "#b57cf5", "#2ecc40", "#8f7a8a", "#5fa0ff"].map(hex); // C..B
-const PITCH = ["#3b1f8f", "#8e1fa3", "#d6246e", "#f45d2a", "#f9a21b", "#e8d92a"].map(hex);
 const AURORA = ["#12d6a0", "#12a6f0", "#5b5bff", "#c04dff"].map(hex);
 const SCHEMES = [
   { id: "chromatic", name: "Chromatic wheel", smooth: true,
@@ -159,9 +175,13 @@ const SCHEMES = [
   { id: "scriabin", name: "Scriabin (synaesthesia)", smooth: false,
     note: "Alexander Scriabin's 1911 colour keyboard for his piece Prometheus.",
     at: (p) => SCRIABIN[pcC(p)] },
+  // `stops` makes a scheme editable in the panel: the user's colours replace
+  // the defaults (see stopsOf). To make another scheme editable, give it
+  // `stops` (and `cyclic: true` if it repeats every octave) and use stopsOf().
   { id: "pitch", name: "Pitch height", smooth: true,
-    note: "Low notes are deep violet, high notes bright gold. Shows register, not note name.",
-    at: (p) => ramp(PITCH, p / (KEYS - 1)) },
+    stops: ["#3b1f8f", "#8e1fa3", "#d6246e", "#f45d2a", "#f9a21b", "#e8d92a"],
+    note: "Lowest note takes the first colour, highest the last. Click a colour to change it.",
+    at: (p) => ramp(stopsOf("pitch"), p / (KEYS - 1)) },
   { id: "aurora", name: "Aurora", smooth: true,
     note: "A cool, four-colour cycle through each octave.",
     at: (p) => ramp(AURORA, p / 12, true) },
@@ -170,14 +190,18 @@ const SCHEMES = [
     at: () => (state.dark ? [235, 235, 240] : [24, 24, 28]) },
 ];
 const rgb = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+const toHex = (c) => "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+// a scheme's gradient stops as RGB: the user's custom colours, else its defaults
+const stopsHex = (id) => (state.custom && state.custom[id]) || SCHEMES.find((x) => x.id === id).stops;
+const stopsOf = (id) => stopsHex(id).map(hex);
 const scheme = () => SCHEMES.find((x) => x.id === state.scheme) || SCHEMES[0];
 const smoothOn = () => state.smooth && scheme().smooth;
 
 // ---------------------------------------------------------------- state
 const saved = JSON.parse(localStorage.getItem("spiral-viz") || "{}");
-const state = Object.assign({ mode: "notes", labels: true, dark: false, scheme: "chromatic", smooth: false, tint: false, reverse: false }, saved);
+const state = Object.assign({ mode: "notes", labels: true, dark: false, scheme: "chromatic", smooth: false, tint: false, reverse: false, custom: {} }, saved);
 const save = () => localStorage.setItem("spiral-viz", JSON.stringify(
-  { labels: state.labels, dark: state.dark, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse }));
+  { labels: state.labels, dark: state.dark, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse, custom: state.custom }));
 let ctx = null, analyser = null, tap = null, recAudio = null, timeBuf = null, engine = null, source = null, stream = null;
 const tracker = new NoteEngine.NoteTracker(KEYS);
 // spectrum mode: per-band values 0..1 and the running peak they're normalised to
@@ -618,6 +642,45 @@ function setMode(m) {
 }
 $("modeNotes").onclick = () => setMode("notes");
 $("modeSpec").onclick = () => setMode("spectrum");
+// ---------------------------------------------------------------- custom colours
+function renderStopEditor() {
+  const sc = scheme(), ed = $("stopEditor");
+  ed.hidden = !sc.stops;
+  if (!sc.stops) return;
+  const cols = stopsHex(sc.id), box = $("stops");
+  box.innerHTML = "";
+  cols.forEach((c, k) => {
+    const inp = document.createElement("input");
+    inp.type = "color"; inp.value = c;
+    inp.title = k === 0 ? "Lowest notes" : k === cols.length - 1 ? "Highest notes" : `Colour ${k + 1}`;
+    inp.setAttribute("aria-label", inp.title);
+    // live update while dragging in the picker; the inputs are not rebuilt here
+    inp.addEventListener("input", () => {
+      setStops(Array.from(box.querySelectorAll("input"), (x) => x.value), false);
+    });
+    box.appendChild(inp);
+  });
+  $("stopAdd").disabled = cols.length >= 8;
+  $("stopRemove").disabled = cols.length <= 2;
+  $("stopReset").disabled = !state.custom[sc.id];
+}
+function setStops(cols, rerender = true) {
+  const sc = scheme();
+  state.custom[sc.id] = cols;
+  readoutKey = null;
+  buildColours(); save();
+  if (rerender) renderStopEditor(); else $("stopReset").disabled = false;
+}
+// add/remove re-sample the current gradient so its overall look is kept
+function resampleStops(n) {
+  const sc = scheme(), cur = stopsOf(sc.id);
+  setStops(Array.from({ length: n }, (_, k) => toHex(ramp(cur, sc.cyclic ? k / n : k / (n - 1), sc.cyclic))));
+}
+$("stopAdd").onclick = () => resampleStops(stopsHex(scheme().id).length + 1);
+$("stopRemove").onclick = () => resampleStops(stopsHex(scheme().id).length - 1);
+$("stopFlip").onclick = () => setStops(stopsHex(scheme().id).slice().reverse());
+$("stopReset").onclick = () => { delete state.custom[scheme().id]; readoutKey = null; buildColours(); save(); renderStopEditor(); };
+
 function applyLook() {
   document.body.classList.toggle("dark", state.dark);
   $("btnTheme").textContent = state.dark ? "Light" : "Dark";
@@ -626,6 +689,7 @@ function applyLook() {
   $("scheme").value = scheme().id;
   readoutKey = null; // recolour the chips
   buildColours(); drawStatic(); save();
+  renderStopEditor();
 }
 SCHEMES.forEach((x) => $("scheme").add(new Option(x.name, x.id)));
 $("scheme").onchange = (e) => { state.scheme = e.target.value; applyLook(); };
