@@ -104,6 +104,11 @@
   </div>
   <div class="scheme-note" id="recInfo" style="margin-top:-4px"></div>
   <div class="row">
+    <button id="viewRings" title="Segmented spiral: one segment per key (V cycles views)">Rings</button>
+    <button id="viewHeat" title="Spiral heatmap: keys and octaves blend into one continuous field">Heatmap</button>
+    <button id="viewGrid" title="Grid heatmap: 12 keys across, 7 octaves up, blended continuously">Grid</button>
+  </div>
+  <div class="row">
     <button id="modeNotes" class="on" title="Fundamentals only — overtones removed">Notes</button>
     <button id="modeSpec" title="Every frequency, unfiltered, by normalised intensity">Spectrum</button>
   </div>
@@ -173,7 +178,7 @@
     <div class="slider"><span>Tuning (A4)</span><output id="oA4"></output>
       <input id="a4" type="range" min="415" max="466" value="440"></div>
   </details>
-  <div class="hint"><kbd>H</kbd> hide panel · <kbd>F</kbd> fullscreen · <kbd>M</kbd> notes/spectrum · <kbd>C</kbd> next colours · <kbd>G</kbd> smooth · <kbd>R</kbd> reverse · <kbd>S</kbd> spiral · <kbd>D</kbd> disco</div>
+  <div class="hint"><kbd>H</kbd> hide panel · <kbd>F</kbd> fullscreen · <kbd>M</kbd> notes/spectrum · <kbd>C</kbd> next colours · <kbd>G</kbd> smooth · <kbd>R</kbd> reverse · <kbd>S</kbd> spiral · <kbd>D</kbd> disco · <kbd>V</kbd> view</div>
   </div>
   <div class="meter" id="meter"></div>
 </div>
@@ -250,9 +255,9 @@ const inkFor = (lab) => (Colour.contrast(lab, INK_DARK) >= Colour.contrast(lab, 
 
 // ---------------------------------------------------------------- state
 const saved = JSON.parse(localStorage.getItem("spiral-viz") || "{}");
-const state = Object.assign({ mode: "notes", labels: true, scheme: "chromatic", smooth: false, tint: false, reverse: false, spiral: true, minimised: false, recQuality: "high", disco: false, discoSpeed: 10, blend: 0, bright: "loudness", edge: 30, custom: {} }, saved);
+const state = Object.assign({ view: "rings", mode: "notes", labels: true, scheme: "chromatic", smooth: false, tint: false, reverse: false, spiral: true, minimised: false, recQuality: "high", disco: false, discoSpeed: 10, blend: 0, bright: "loudness", edge: 30, custom: {} }, saved);
 const save = () => localStorage.setItem("spiral-viz", JSON.stringify(
-  { labels: state.labels, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse, spiral: state.spiral, minimised: state.minimised, recQuality: state.recQuality, disco: state.disco, discoSpeed: state.discoSpeed, blend: state.blend, bright: state.bright, edge: state.edge, custom: state.custom }));
+  { view: state.view, labels: state.labels, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse, spiral: state.spiral, minimised: state.minimised, recQuality: state.recQuality, disco: state.disco, discoSpeed: state.discoSpeed, blend: state.blend, bright: state.bright, edge: state.edge, custom: state.custom }));
 let ctx = null, analyser = null, tap = null, recAudio = null, timeBuf = null, engine = null, source = null, stream = null;
 const tracker = new NoteEngine.NoteTracker(KEYS);
 // spectrum mode: per-band values 0..1 and the running peak they're normalised to
@@ -306,15 +311,23 @@ function layout() {
     const tm = (t0 + t1) / 2, rc = tm / TAU + 0.5;
     segCentres.push({ tm, rc, pos: toScreen([rc * Math.cos(tm), rc * Math.sin(tm)]) });
   }
+  // grid view: 12 square cells across, 7 octaves up, centred in the window
+  const gc = Math.min((W * dpr * 0.9) / SEGS, (H * dpr * 0.84) / LOOPS);
+  heat.grid = { c: gc, x: (W * dpr - SEGS * gc) / 2, y: (H * dpr - LOOPS * gc) / 2 };
   // label placement: radial text, flipped so none read upside down
   const [cx, cy] = toScreen([0, 0]);
-  segLabels = segCentres.map(({ rc, pos }, i) => {
+  if (state.view === "grid") segLabels = segCentres.map((_, i) => {
+    const [x, y] = gridNode(i);
+    return { x, y, a: 0, font: `500 ${Math.min(gc * 0.2, 15 * dpr)}px system-ui, sans-serif`, text: NoteEngine.pianoLabel(i) };
+  });
+  else segLabels = segCentres.map(({ rc, pos }, i) => {
     const px = Math.min(view.s * 0.19, view.s * rc * (TAU / SEGS) * 0.8);
     let a = Math.atan2(pos[1] - cy, pos[0] - cx);
     if (Math.cos(a) < 0) a += Math.PI;
     return px < 5 ? null : { x: pos[0], y: pos[1], a, font: `500 ${px}px system-ui, sans-serif`, text: NoteEngine.pianoLabel(i) };
   });
   buildSpectrumPaths();
+  buildHeatGeometry();
   buildColours();
   drawStatic();
   showRecInfo(); // recording size follows the window
@@ -367,6 +380,7 @@ function buildColours(withSwatch = true) {
     const p = (j + 0.5) / R - 0.5;
     spec.lab.push(colourAt(smooth ? p : Math.round(p)));
   }
+  if (isHeat()) buildHeatColours();
   if (withSwatch) updateSwatch();
 }
 
@@ -379,12 +393,17 @@ function updateSwatch() {
   }
   $("swatch").style.background = `linear-gradient(90deg, ${stops.join(",")})`;
   $("schemeNote").textContent = sc.note;
-  $("btnSmooth").disabled = !sc.smooth;
-  $("btnSmooth").title = sc.smooth ? "Blend each segment into its neighbours"
+  $("btnSmooth").disabled = !sc.smooth || isHeat();
+  $("btnSmooth").title = isHeat() ? "The heatmap views are always blended"
+    : sc.smooth ? "Blend each segment into its neighbours"
     : "Not available: neighbouring keys in this scheme have unrelated colours";
-  $("btnSmooth").classList.toggle("on", smoothOn());
+  $("btnSmooth").classList.toggle("on", smoothOn() && !isHeat());
   $("btnTint").classList.toggle("on", state.tint);
-  $("btnSpiral").classList.toggle("on", state.spiral);
+  $("btnSpiral").disabled = isHeat();
+  $("btnSpiral").title = isHeat() ? "The heatmap views have no dividing lines"
+    : "Show the spiral line. Off: the rings flow into each other (S)";
+  $("btnSpiral").classList.toggle("on", state.spiral && !isHeat());
+  for (const v of ["Rings", "Heat", "Grid"]) $("view" + v).classList.toggle("on", state.view === v.toLowerCase());
 }
 
 function drawStatic() {
@@ -392,7 +411,7 @@ function drawStatic() {
   c.clearRect(0, 0, staticLayer.width, staticLayer.height);
   const css = getComputedStyle(document.body);
   // spiral arm
-  if (state.spiral) {
+  if (state.spiral && !isHeat()) {
     c.beginPath();
     for (let t = 0; t <= (LOOPS + 1) * TAU; t += 0.01) { const [x, y] = toScreen(world(t)); t ? c.lineTo(x, y) : c.moveTo(x, y); }
     c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = Math.max(1, s * 0.018); c.lineJoin = "round"; c.stroke();
@@ -484,7 +503,12 @@ function drawBands() {
   const paint = (path, style) => { c.fillStyle = c.strokeStyle = style; c.fill(path); c.stroke(path); };
 
   const spread = state.blend / 100;
-  if (state.mode === "spectrum") {
+  if (isHeat()) {
+    const R = state.mode === "spectrum" ? spec.perKey : 1, src = R > 1 ? spec.vals : display;
+    if (R > 1 && blendBands.length !== src.length) blendBands = new Float32Array(src.length);
+    const vals = spread > 0 ? NoteEngine.blendOctaves(src, SEGS * R, spread, R > 1 ? blendBands : blendKeys) : src;
+    drawHeat(c, vals, R, floor);
+  } else if (state.mode === "spectrum") {
     // bands j and j ± 12·R are the same pitch (class and fine offset) one ring apart
     if (blendBands.length !== spec.vals.length) blendBands = new Float32Array(spec.vals.length);
     const vals = spread > 0 ? NoteEngine.blendOctaves(spec.vals, SEGS * spec.perKey, spread, blendBands) : spec.vals;
@@ -542,6 +566,154 @@ function drawLabels() {
     g.save(); g.translate(L.x, L.y); g.rotate(L.a);
     g.font = L.font; g.fillText(L.text, 0, 0);
     g.restore();
+  }
+}
+
+// ---------------------------------------------------------------- heatmap views
+// "heat" (the spiral) and "grid" (12 keys × 7 octaves) show the same values as
+// one continuous field instead of segments. Each key is a node, at the same
+// place as its segment's centre; between nodes, brightness and colour are
+// interpolated smoothly (smoothstep) both ways: along the arm/row to the
+// neighbouring semitones, and across to the same key an octave in or out. So
+// every octave of each key runs together in a single gradient.
+//
+// The field is computed per pixel on a small canvas (≤ HEAT_RES px across),
+// scaled up with smoothing and clipped to the shape. Which nodes each pixel
+// reads, their weights and its colour are worked out in advance; per frame a
+// pixel just sums four weighted values and turns one OKLab colour into sRGB.
+const HEAT_RES = 400, COL_BINS = 4; // colour table: 4 entries per semitone
+const heat = { cv: document.createElement("canvas"), n: 0, R: 0, grid: { c: 1, x: 0, y: 0 } };
+const isHeat = () => state.view !== "rings";
+const smooth01 = (x) => x * x * (3 - 2 * x);
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+// linear light → 8-bit sRGB (the slow part of OKLab → sRGB, done once)
+const GAMMA = new Uint8Array(8192);
+for (let i = 0; i < 8192; i++) { const v = i / 8191; GAMMA[i] = Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055)); }
+// OKLab → the pre-cube LMS values of the OKLab → sRGB conversion. They are
+// linear in Lab, so fading toward the background is a straight line here too.
+const preLMS = ([L, a, b]) => [L + 0.3963377774 * a + 0.2158037573 * b, L - 0.1055613458 * a - 0.0638541728 * b, L - 0.0894841775 * a - 1.291485548 * b];
+const BG_LMS = preLMS(BG);
+
+// node (key centre) position of key i in the grid view, in canvas pixels
+function gridNode(i) {
+  const { c, x, y } = heat.grid, col = i % SEGS, row = Math.floor(i / SEGS);
+  return [x + (col + 0.5) * c, state.reverse ? y + (row + 0.5) * c : y + (LOOPS - row - 0.5) * c];
+}
+// In the grid, a row is one octave: interpolation never wraps from G# to the
+// next row's A. `base` is the row's first key.
+const rowBase = (p) => SEGS * Math.floor((p + 0.5) / SEGS);
+
+// Per pixel: the continuous pitch of the node line on either side (pA inner /
+// lower, pB = the same key an octave out / up), the smoothed blend between
+// them, and the 0..1 position used by centre → edge brightness.
+function buildHeatGeometry() {
+  heat.n = 0;
+  if (!isHeat()) return;
+  let x0, y0, w, h;
+  const clip = new Path2D();
+  if (state.view === "heat") {
+    const [cx, cy] = toScreen([0, 0]), r = (LOOPS + 1.05) * view.s;
+    x0 = cx - r; y0 = cy - r; w = h = 2 * r;
+    clip.addPath(wedge(0, LOOPS * TAU, LOOPS * 120)); // the whole ribbon the rings cover
+  } else {
+    const { c, x, y } = heat.grid;
+    x0 = x; y0 = y; w = SEGS * c; h = LOOPS * c;
+    clip.roundRect(x, y, w, h, c * 0.18);
+  }
+  const k = Math.min(1, HEAT_RES / Math.max(w, h)), hw = Math.ceil(w * k), hh = Math.ceil(h * k), n = hw * hh;
+  heat.cv.width = hw; heat.cv.height = hh;
+  heat.img = heat.cv.getContext("2d").createImageData(hw, hh);
+  heat.u32 = new Uint32Array(heat.img.data.buffer);
+  Object.assign(heat, { n, x0, y0, w, h, clip, R: 0,
+    pA: new Float32Array(n), pB: new Float32Array(n), W: new Float32Array(n), rad: new Float32Array(n) });
+  const flip = state.reverse ? -1 : 1, span = R_MAX - R_MIN;
+  for (let iy = 0, j = 0; iy < hh; iy++) for (let ix = 0; ix < hw; ix++, j++) {
+    const X = x0 + (ix + 0.5) / k, Y = y0 + (iy + 0.5) / k;
+    let pA, pB, f, rad;
+    if (state.view === "heat") {
+      // undo toScreen, then find the arm turn (k0) just inside this pixel's radius
+      const wx = (Y - view.oy) / view.s, wy = (flip * (X - view.ox)) / view.s;
+      const r = Math.hypot(wx, wy), th = mod(Math.atan2(wy, wx), TAU);
+      const fr = r - 0.5 - th / TAU, k0 = Math.floor(fr), t = th + k0 * TAU;
+      pA = pOfT(t); pB = pOfT(t + TAU); f = fr - k0; rad = (r - R_MIN) / span;
+    } else {
+      const { c, x, y } = heat.grid;
+      const u = clamp((X - x) / c - 0.5, -0.5, SEGS - 0.5);
+      const v = clamp(state.reverse ? (Y - y) / c - 0.5 : (y + LOOPS * c - Y) / c - 0.5, 0, LOOPS - 1);
+      const r0 = Math.min(Math.floor(v), LOOPS - 2);
+      pA = r0 * SEGS + u; pB = pA + SEGS; f = v - r0; rad = v / (LOOPS - 1);
+    }
+    heat.pA[j] = pA; heat.pB[j] = pB; heat.W[j] = smooth01(clamp(f, 0, 1)); heat.rad[j] = clamp(rad, 0, 1);
+  }
+}
+
+// Which values each pixel reads: two neighbouring keys (or bands) on each node
+// line, with smoothstep weights. Rebuilt when the band resolution changes.
+function buildHeatTaps(R) {
+  const n = heat.n, N = KEYS * R, grid = state.view === "grid";
+  const I = [0, 1, 2, 3].map(() => new Int32Array(n)), Wt = [0, 1, 2, 3].map(() => new Float32Array(n));
+  const lo = -0.5 + 0.5 / R, hi = 0.5 - 0.5 / R; // band centres nearest a key's edges
+  const tap = (p) => {
+    p = grid ? clamp(p, rowBase(p) + lo, rowBase(p) + SEGS - 1 + hi) : clamp(p, lo, KEYS - 1 + hi);
+    const x = clamp((p + 0.5) * R - 0.5, 0, N - 1), i = Math.min(Math.floor(x), N - 2);
+    return [i, smooth01(x - i)];
+  };
+  for (let j = 0; j < n; j++) {
+    const W = heat.W[j], [a, fa] = tap(heat.pA[j]), [b, fb] = tap(heat.pB[j]);
+    I[0][j] = a; I[1][j] = a + 1; I[2][j] = b; I[3][j] = b + 1;
+    Wt[0][j] = (1 - W) * (1 - fa); Wt[1][j] = (1 - W) * fa; Wt[2][j] = W * (1 - fb); Wt[3][j] = W * fb;
+  }
+  Object.assign(heat, { R, I, Wt });
+}
+
+// Each pixel's full colour, stored as its offset from the background in
+// pre-cube LMS so a frame only has to scale it by the brightness.
+function buildHeatColours() {
+  const n = heat.n, nb = (KEYS - 1) * COL_BINS + 1, grid = state.view === "grid", cont = scheme().smooth;
+  const lut = new Float32Array(nb * 3);
+  for (let b = 0; b < nb; b++) {
+    // continuous schemes are sampled directly; per-key schemes blend from one
+    // key's colour to the next so the field has no hard edges
+    const q = b / COL_BINS, k0 = Math.floor(q);
+    const lab = cont ? colourAt(q) : Colour.mix(colourAt(k0), colourAt(Math.min(KEYS - 1, k0 + 1)), smooth01(q - k0));
+    lut.set(preLMS(lab), b * 3);
+  }
+  const bin = (p) => 3 * Math.round((grid ? clamp(p, rowBase(p), rowBase(p) + SEGS - 1) : clamp(p, 0, KEYS - 1)) * COL_BINS);
+  const D = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+  for (let j = 0; j < n; j++) {
+    const a = bin(heat.pA[j]), b = bin(heat.pB[j]), W = heat.W[j];
+    for (let c = 0; c < 3; c++) D[c][j] = lut[a + c] + (lut[b + c] - lut[a + c]) * W - BG_LMS[c];
+  }
+  heat.D = D;
+}
+
+function drawHeat(c, vals, R, floor) {
+  if (!heat.n) return;
+  if (heat.R !== R) buildHeatTaps(R);
+  const { n, u32, rad } = heat, [i0, i1, i2, i3] = heat.I, [w0, w1, w2, w3] = heat.Wt, [dl, dm, ds] = heat.D;
+  const [bl, bm, bs] = BG_LMS, mode = state.bright, edgeK = 1 - state.edge / 100;
+  const gi = (x) => (x <= 0 ? 0 : x >= 1 ? 8191 : (x * 8191 + 0.5) | 0);
+  for (let j = 0; j < n; j++) {
+    let v = w0[j] * vals[i0[j]] + w1[j] * vals[i1[j]] + w2[j] * vals[i2[j]] + w3[j] * vals[i3[j]];
+    if (mode !== "loudness") { v = v > 0.25 ? 1 : v * 4; if (mode === "radial") v *= 1 - edgeK * rad[j]; }
+    v = v < floor ? floor : v > 1 ? 1 : v;
+    let l = bl + v * dl[j], m = bm + v * dm[j], s = bs + v * ds[j];
+    l = l * l * l; m = m * m * m; s = s * s * s;
+    const r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    const g2 = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    const b = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+    u32[j] = 0xff000000 | (GAMMA[gi(b)] << 16) | (GAMMA[gi(g2)] << 8) | GAMMA[gi(r)];
+  }
+  heat.cv.getContext("2d").putImageData(heat.img, 0, 0);
+  c.save(); c.clip(heat.clip);
+  c.imageSmoothingEnabled = true; c.imageSmoothingQuality = "high";
+  c.drawImage(heat.cv, heat.x0, heat.y0, heat.w, heat.h);
+  c.restore();
+  // node colours, for the label ink
+  const mid = Math.floor(R / 2);
+  for (let i = 0; i < KEYS; i++) {
+    const v = Math.min(1, Math.max(shade(vals[i * R + mid], i), floor));
+    keyShown[i] = v < 0.01 ? BG : shown(segLab[i], v);
   }
 }
 
@@ -815,6 +987,9 @@ function setMode(m) {
   $("specOpts").hidden = m !== "spectrum";
 }
 $("modeNotes").onclick = () => setMode("notes");
+const VIEWS = ["rings", "heat", "grid"];
+function setView(v) { state.view = v; layout(); applyLook(); }
+VIEWS.forEach((v) => { $("view" + v[0].toUpperCase() + v.slice(1)).onclick = () => setView(v); });
 $("modeSpec").onclick = () => setMode("spectrum");
 // ---------------------------------------------------------------- custom colours
 function renderStopEditor() {
@@ -924,6 +1099,7 @@ addEventListener("keydown", (e) => {
   else if (k === "r") toggleReverse();
   else if (k === "s") toggleSpiral();
   else if (k === "d") toggleDisco();
+  else if (k === "v") setView(VIEWS[(VIEWS.indexOf(state.view) + (e.shiftKey ? 2 : 1)) % 3]);
 });
 
 function applySettings() {
