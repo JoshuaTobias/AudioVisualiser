@@ -36,6 +36,11 @@
   .swatch { height: 8px; border-radius: 4px; margin: -2px 0 6px; }
   .scheme-note { color: var(--muted); font-size: 11px; margin: 0 0 9px; min-height: 14px; }
   button.icon { flex: 0 0 34px; }
+  button.rec::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: #e5484d; margin-right: 7px; vertical-align: 1px; }
+  button.rec.on { background: #e5484d; color: #fff; font-variant-numeric: tabular-nums; }
+  button.rec.on::before { background: #fff; border-radius: 1px; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
   button.on { background: var(--btn-on); color: var(--btn-on-ink); }
   button:focus-visible, label.btn:focus-within { outline: 2px solid #4b8bff; outline-offset: 1px; }
   .status { color: var(--muted); font-size: 12px; min-height: 16px; margin: 2px 0 8px; }
@@ -68,6 +73,9 @@
   </div>
   <audio id="player" controls></audio>
   <div class="status" id="status">Pick an audio source.</div>
+  <div class="row">
+    <button id="btnRec" class="rec" title="Record the visualiser with its audio to a video file">Record video</button>
+  </div>
   <div class="row">
     <button id="modeNotes" class="on" title="Fundamentals only — overtones removed">Notes</button>
     <button id="modeSpec" title="Every frequency, unfiltered, by normalised intensity">Spectrum</button>
@@ -170,7 +178,7 @@ const saved = JSON.parse(localStorage.getItem("spiral-viz") || "{}");
 const state = Object.assign({ mode: "notes", labels: true, dark: false, scheme: "chromatic", smooth: false, tint: false, reverse: false }, saved);
 const save = () => localStorage.setItem("spiral-viz", JSON.stringify(
   { labels: state.labels, dark: state.dark, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse }));
-let ctx = null, analyser = null, timeBuf = null, engine = null, source = null, stream = null;
+let ctx = null, analyser = null, tap = null, recAudio = null, timeBuf = null, engine = null, source = null, stream = null;
 const tracker = new NoteEngine.NoteTracker(KEYS);
 // spectrum mode: per-band values 0..1 and the running peak they're normalised to
 const spec = { perKey: 3, range: 30, vals: new Float32Array(0), refDb: -100, paths: [], rgb: [] };
@@ -314,7 +322,7 @@ function drawStatic() {
 // ---------------------------------------------------------------- render loop
 let last = performance.now();
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
   let vals = null;
   if (analyser) {
     analyser.getFloatTimeDomainData(timeBuf);
@@ -327,8 +335,9 @@ function frame(now) {
   for (let i = 0; i < KEYS; i++) display[i] = vals ? vals[i] : display[i] * (1 - k);
   if (!analyser || state.mode !== "spectrum") for (let j = 0; j < spec.vals.length; j++) spec.vals[j] *= 1 - k;
   draw();
-  requestAnimationFrame(frame);
+  if (rec) recordFrame();
 }
+function loop(now) { frame(now); requestAnimationFrame(loop); }
 
 // Normalised intensity: 0 dB = the loudest band (tracked with a peak hold that
 // relaxes 6 dB/s), fading to nothing `range` dB below it. Nothing is
@@ -386,9 +395,13 @@ function draw() {
 }
 
 let readoutKey = "";
-function updateReadout() {
+function activeNotes() {
   const on = [];
   if (state.mode === "notes") for (let i = 0; i < KEYS; i++) if (display[i] > 0.45) on.push(i);
+  return on;
+}
+function updateReadout() {
+  const on = activeNotes();
   const key = on.join(",");
   if (key === readoutKey) return;
   readoutKey = key;
@@ -405,6 +418,12 @@ async function ensureContext() {
     ctx = new AudioContext({ latencyHint: "interactive" });
     analyser = ctx.createAnalyser();
     analyser.fftSize = 32768; // used only as a ring buffer of the last ~0.7 s
+    // Every source feeds `tap`, which feeds the analyser and the recorder, so a
+    // recording always carries exactly the audio being visualised.
+    tap = ctx.createGain();
+    recAudio = ctx.createMediaStreamDestination();
+    tap.connect(analyser);
+    tap.connect(recAudio);
     timeBuf = new Float32Array(analyser.fftSize);
     engine = new NoteEngine(ctx.sampleRate);
     applySettings();
@@ -413,8 +432,8 @@ async function ensureContext() {
 }
 
 function stopSource() {
-  // disconnect from the analyser only: the file player must stay wired to the speakers
-  if (source) { try { source.disconnect(analyser); } catch (e) {} source = null; }
+  // disconnect from the tap only: the file player must stay wired to the speakers
+  if (source) { try { source.disconnect(tap); } catch (e) {} source = null; }
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
   ["btnTab", "btnMic"].forEach((id) => $(id).classList.remove("on"));
 }
@@ -424,7 +443,7 @@ function setStatus(msg, err = false) { const s = $("status"); s.textContent = ms
 function useStream(s, btn, label) {
   stream = s;
   source = ctx.createMediaStreamSource(s);
-  source.connect(analyser); // not to the speakers: the tab already plays itself
+  source.connect(tap); // not to the speakers: the tab already plays itself
   $(btn).classList.add("on");
   setStatus(label);
   s.getAudioTracks()[0].addEventListener("ended", () => { if (stream === s) { stopSource(); setStatus("Capture ended."); } });
@@ -473,13 +492,122 @@ async function playFile(file) {
   player.src = URL.createObjectURL(file);
   player.classList.add("show");
   if (!playerSource) { playerSource = ctx.createMediaElementSource(player); playerSource.connect(ctx.destination); }
-  source = playerSource; source.connect(analyser);
+  source = playerSource; source.connect(tap);
   setStatus("Playing " + file.name);
   player.play().catch(() => {});
 }
 $("file").onchange = (e) => e.target.files[0] && playFile(e.target.files[0]);
 addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) playFile(f); });
+
+// ---------------------------------------------------------------- video recording
+// The visualiser canvas is transparent and sized to the window, so each frame is
+// composited onto a fixed-size recording canvas with the background colour and
+// the note chips, then pushed to a MediaRecorder together with the tap's audio.
+let rec = null;
+const MIME_TYPES = [
+  "video/mp4;codecs=avc1.640033,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4",
+  "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm",
+];
+
+// Keeps frames coming while this tab is hidden (requestAnimationFrame pauses
+// then), e.g. when you switch to the tab whose audio is being shared.
+let ticker = { postMessage() {} };
+try {
+  ticker = new Worker(URL.createObjectURL(new Blob(
+    ["let t=null;onmessage=e=>{clearInterval(t);t=e.data?setInterval(()=>postMessage(0),1000/e.data):null}"],
+    { type: "text/javascript" })));
+  ticker.onmessage = () => { if (rec && document.hidden) frame(performance.now()); };
+} catch (e) { /* no worker: recording still works while this tab is visible */ }
+
+async function startRecording() {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream)
+    return setStatus("This browser can't record video. Use Chrome or Edge.", true);
+  await ensureContext();
+  const mimeType = MIME_TYPES.find((m) => MediaRecorder.isTypeSupported(m));
+  if (!mimeType) return setStatus("No supported video format for recording.", true);
+
+  // output: window aspect ratio, longest side ≤ 1920 px, even dimensions (H.264 needs them)
+  const k = Math.min(1, 1920 / Math.max(innerWidth, innerHeight));
+  const out = document.createElement("canvas");
+  out.width = Math.round((innerWidth * k) / 2) * 2;
+  out.height = Math.round((innerHeight * k) / 2) * 2;
+
+  const video = out.captureStream(0).getVideoTracks()[0]; // frames pushed manually
+  const tracks = [video, ...recAudio.stream.getAudioTracks()];
+  const recorder = new MediaRecorder(new MediaStream(tracks), { mimeType, videoBitsPerSecond: 10e6, audioBitsPerSecond: 192e3 });
+  const chunks = [];
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recorder.onstop = () => saveRecording(new Blob(chunks, { type: mimeType.split(";")[0] }));
+  rec = { recorder, out, oc: out.getContext("2d"), video, start: performance.now(), timer: null };
+  recorder.start(1000);
+  ticker.postMessage(30);
+  rec.timer = setInterval(updateRecButton, 250);
+  updateRecButton();
+  setStatus(source ? "Recording\u2026" : "Recording\u2026 (no audio source yet: pick one to include sound)");
+}
+
+function stopRecording() {
+  if (!rec) return;
+  clearInterval(rec.timer);
+  ticker.postMessage(0);
+  rec.recorder.stop();
+  rec = null;
+  updateRecButton();
+}
+
+function recordFrame() {
+  const { out, oc, video } = rec, W = out.width, H = out.height;
+  oc.fillStyle = state.dark ? "#0c0c10" : "#ffffff";
+  oc.fillRect(0, 0, W, H);
+  const k = Math.min(W / canvas.width, H / canvas.height); // letterbox if the window is resized
+  const w = canvas.width * k, h = canvas.height * k;
+  oc.drawImage(canvas, (W - w) / 2, (H - h) / 2, w, h);
+  if (!document.body.classList.contains("ui-hidden")) drawChips(oc, W, H);
+  video.requestFrame();
+}
+
+// same chips as the on-screen readout
+function drawChips(c, W, H) {
+  const on = activeNotes();
+  if (!on.length) return;
+  const sc = scheme(), fs = Math.round(H * 0.024), padX = fs * 0.7, gap = fs * 0.45, ch = fs * 1.7;
+  c.font = `650 ${fs}px system-ui, sans-serif`;
+  c.textBaseline = "middle"; c.textAlign = "center";
+  const items = on.map((i) => ({ i, label: NoteEngine.pianoLabel(i), w: c.measureText(NoteEngine.pianoLabel(i)).width + 2 * padX }));
+  let x = (W - items.reduce((a, b) => a + b.w, 0) - gap * (items.length - 1)) / 2;
+  const y = H - ch - H * 0.03;
+  for (const { i, label, w } of items) {
+    const col = sc.at(i), lum = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2];
+    c.fillStyle = rgb(col);
+    c.beginPath(); c.roundRect(x, y, w, ch, ch / 2); c.fill();
+    c.fillStyle = lum > 150 ? "#111" : "#fff";
+    c.fillText(label, x + w / 2, y + ch / 2 + 1);
+    x += w + gap;
+  }
+}
+
+function saveRecording(blob) {
+  const ext = blob.type.includes("mp4") ? "mp4" : "webm";
+  const d = new Date(), pad = (n) => String(n).padStart(2, "0");
+  const name = `spiral-visualiser-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-` +
+    `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  setStatus(`Saved ${name} (${(blob.size / 1048576).toFixed(1)} MB)`);
+}
+
+function updateRecButton() {
+  const b = $("btnRec");
+  b.classList.toggle("on", !!rec);
+  if (!rec) { b.textContent = "Record video"; return; }
+  const s = Math.floor((performance.now() - rec.start) / 1000);
+  b.textContent = `Stop recording  ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+$("btnRec").onclick = () => (rec ? stopRecording() : startRecording().catch((e) => setStatus("Couldn't record: " + e.message, true)));
 
 // ---------------------------------------------------------------- controls
 function setMode(m) {
@@ -546,7 +674,7 @@ applySettings();
 addEventListener("resize", layout);
 layout();
 applyLook();
-requestAnimationFrame(frame);
+requestAnimationFrame(loop);
 </script>
 </body>
 </html>
