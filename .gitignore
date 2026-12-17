@@ -10,3 +10,7 @@ media/
 *.mp3
 *.mp4
 *.sf2
+
+# MIDI files
+*.mid
+*.MID
