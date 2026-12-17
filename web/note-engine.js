@@ -282,7 +282,75 @@
     }
   }
 
+  /**
+   * Minimum-duration gate: a value only passes once it has been present
+   * (> threshold) for `minDuration` seconds in a row, which suppresses short
+   * blips such as attack transients, percussion and one-frame misdetections.
+   * Dropouts shorter than `gapTolerance` don't restart the count, and the last
+   * value is held through them so a sustained note doesn't flicker.
+   */
+  class DurationGate {
+    constructor(size, opts = {}) {
+      this.opts = Object.assign({ minDuration: 0.05, gapTolerance: 0.03, threshold: 0 }, opts);
+      this.resize(size);
+    }
+    resize(size) {
+      this.on = new Float32Array(size); // seconds continuously present
+      this.gap = new Float32Array(size); // seconds since last present
+      this.held = new Float32Array(size);
+      this.out = new Float32Array(size);
+    }
+    process(values, dt) {
+      const { minDuration, gapTolerance, threshold } = this.opts;
+      if (values.length !== this.on.length) this.resize(values.length);
+      const { on, gap, held, out } = this;
+      for (let i = 0; i < values.length; i++) {
+        const v = values[i];
+        if (v > threshold) { on[i] += dt; gap[i] = 0; held[i] = v; }
+        else { gap[i] += dt; if (gap[i] > gapTolerance) { on[i] = 0; held[i] = 0; } }
+        out[i] = on[i] >= minDuration ? (v > threshold ? v : held[i]) : 0;
+      }
+      return out;
+    }
+  }
+
+  /** Pitch class (0 = A … 11 = G#, matching the spiral's 12 segments) of a frequency. */
+  function pitchClass(freq, a4 = 440) {
+    const semis = Math.round(12 * Math.log2(freq / a4)); // semitones from A4
+    return ((semis % 12) + 12) % 12;
+  }
+
+  /**
+   * Smooths values across the spiral's layers (octaves): every key is blended
+   * with the same pitch class in neighbouring rings, i.e. the keys `step`
+   * entries away (step = 12 for keys, 12·bandsPerKey for spectrum bands).
+   * Uses a peak-preserving max with geometric fall-off spread^|d|, so a lone
+   * note keeps its brightness and casts a fading glow into the rings beside
+   * it; spread = 1 lights every octave of a pitch class equally (chroma).
+   */
+  function blendOctaves(values, step, spread, out = new Float32Array(values.length)) {
+    const n = values.length;
+    for (let i = 0; i < n; i++) {
+      let m = values[i];
+      for (let w = spread, j = i - step; j >= 0 && w > 0.01; j -= step, w *= spread) m = Math.max(m, w * values[j]);
+      for (let w = spread, j = i + step; j < n && w > 0.01; j += step, w *= spread) m = Math.max(m, w * values[j]);
+      out[i] = m;
+    }
+    return out;
+  }
+
+  /** Total energy per pitch class (12 values, A … G#) across all octaves. */
+  function chroma(values, bandsPerKey = 1) {
+    const c = new Float32Array(12);
+    for (let j = 0; j < values.length; j++) c[Math.floor(j / bandsPerKey) % 12] += values[j];
+    return c;
+  }
+
   NoteEngine.NoteTracker = NoteTracker;
+  NoteEngine.DurationGate = DurationGate;
+  NoteEngine.pitchClass = pitchClass;
+  NoteEngine.blendOctaves = blendOctaves;
+  NoteEngine.chroma = chroma;
   NoteEngine.pianoLabel = pianoLabel;
   NoteEngine.DEFAULTS = DEFAULTS;
   return NoteEngine;

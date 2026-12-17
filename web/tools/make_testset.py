@@ -4,9 +4,11 @@ warnings.filterwarnings("ignore")
 proj, out = sys.argv[1], sys.argv[2]
 SF2 = os.path.join(proj, "GeneralUser-GS.sf2")
 SR, DUR, FPS = 48000, 30.0, 30
-pieces = {"furelise": "FurElise.mid", "anotherlove": "Another_Love.mid", "maple": "Maple-Leaf-Rag.mid"}
+pieces = {"furelise": "FurElise.mid", "anotherlove": "Another_Love.mid", "maple": "Maple-Leaf-Rag.mid",
+          "bumblebee": "Bumblebee.mid"}
 programs = {"piano": 0, "guitar": 24, "violin": 40, "strings": 48, "trumpet": 56, "sax": 65, "flute": 73, "synthlead": 81}
-cases = [("furelise", p) for p in programs] + [("anotherlove", "piano"), ("anotherlove", "strings"), ("maple", "piano"), ("maple", "guitar")]
+cases = [("furelise", p) for p in programs] + [("anotherlove", "piano"), ("anotherlove", "strings"), ("maple", "piano"), ("maple", "guitar"),
+                                            ("bumblebee", "piano"), ("bumblebee", "violin")]
 manifest = []
 for piece, prog in cases:
     pm = pretty_midi.PrettyMIDI(os.path.join(proj, pieces[piece]))
