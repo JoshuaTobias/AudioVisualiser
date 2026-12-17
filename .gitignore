@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+
+# Manim render output
+media/
+
+# Large / regenerable media: audio renders, videos, soundfonts
+*.wav
+*.mp3
+*.mp4
+*.sf2

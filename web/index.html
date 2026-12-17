@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spiral Note Visualizer</title>
+<style>
+  :root {
+    --bg: #ffffff; --ink: #111; --muted: #6b6b6b; --line: #111;
+    --panel: rgba(255,255,255,.86); --panel-border: rgba(0,0,0,.1); --btn: #f1f1f1; --btn-on: #111; --btn-on-ink: #fff;
+  }
+  body.dark {
+    --bg: #0c0c10; --ink: #eee; --muted: #8a8a93; --line: #3a3a44;
+    --panel: rgba(20,20,26,.82); --panel-border: rgba(255,255,255,.08); --btn: #24242c; --btn-on: #eee; --btn-on-ink: #111;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+    font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; transition: background .3s; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .panel { position: fixed; top: 14px; left: 14px; width: 272px; padding: 12px; border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--panel-border); backdrop-filter: blur(10px);
+    box-shadow: 0 6px 24px rgba(0,0,0,.08); transition: opacity .25s, transform .25s; }
+  body.ui-hidden .panel, body.ui-hidden .readout { opacity: 0; pointer-events: none; transform: translateY(-6px); }
+  h1 { font-size: 13px; margin: 0 0 10px; font-weight: 650; letter-spacing: .01em; }
+  .row { display: flex; gap: 6px; margin-bottom: 8px; }
+  button, label.btn { flex: 1; appearance: none; border: 0; border-radius: 8px; padding: 7px 6px; cursor: pointer;
+    background: var(--btn); color: var(--ink); font: inherit; font-weight: 550; text-align: center; white-space: nowrap; }
+  button:hover, label.btn:hover { filter: brightness(.95); }
+  body.dark button:hover, body.dark label.btn:hover { filter: brightness(1.25); }
+  select { flex: 1; appearance: none; border: 0; border-radius: 8px; padding: 7px 26px 7px 9px; cursor: pointer;
+    background: var(--btn) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center;
+    color: var(--ink); font: inherit; font-weight: 550; }
+  select:focus-visible { outline: 2px solid #4b8bff; outline-offset: 1px; }
+  button:disabled { opacity: .4; cursor: default; filter: none; }
+  .swatch { height: 8px; border-radius: 4px; margin: -2px 0 6px; }
+  .scheme-note { color: var(--muted); font-size: 11px; margin: 0 0 9px; min-height: 14px; }
+  button.icon { flex: 0 0 34px; }
+  button.on { background: var(--btn-on); color: var(--btn-on-ink); }
+  button:focus-visible, label.btn:focus-within { outline: 2px solid #4b8bff; outline-offset: 1px; }
+  .status { color: var(--muted); font-size: 12px; min-height: 16px; margin: 2px 0 8px; }
+  .status.err { color: #d33; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; user-select: none; margin-top: 2px; }
+  .slider { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin-top: 9px; font-size: 12px; }
+  .slider input { grid-column: 1 / -1; width: 100%; accent-color: var(--ink); margin: 0; }
+  .slider output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .hint { color: var(--muted); font-size: 11px; margin-top: 10px; }
+  kbd { font: 10px ui-monospace, monospace; padding: 1px 4px; border-radius: 4px; border: 1px solid var(--panel-border); }
+  audio { width: 100%; height: 32px; margin-bottom: 8px; display: none; }
+  audio.show { display: block; }
+
+  .readout { position: fixed; left: 0; right: 0; bottom: 18px; display: flex; justify-content: center; gap: 6px;
+    flex-wrap: wrap; pointer-events: none; transition: opacity .25s; padding: 0 20px; }
+  .chip { padding: 3px 9px; border-radius: 99px; font-weight: 650; font-size: 13px; color: #fff;
+    font-variant-numeric: tabular-nums; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+  .meter { position: absolute; left: 0; bottom: 0; height: 2px; border-radius: 2px; background: var(--ink); opacity: .5; width: 0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="panel" id="panel">
+  <h1>Spiral Note Visualizer</h1>
+  <div class="row">
+    <button id="btnTab" title="Share audio from another browser tab">Tab audio</button>
+    <button id="btnMic" title="Listen through the microphone">Mic</button>
+    <label class="btn" title="Play a local audio file">File<input id="file" type="file" accept="audio/*,video/*" hidden></label>
+  </div>
+  <audio id="player" controls></audio>
+  <div class="status" id="status">Pick an audio source.</div>
+  <div class="row">
+    <button id="modeNotes" class="on" title="Fundamentals only — overtones removed">Notes</button>
+    <button id="modeSpec" title="Every frequency, unfiltered, by normalised intensity">Spectrum</button>
+  </div>
+  <div id="specOpts" hidden>
+    <div class="slider"><span>Dynamic range</span><output id="oRange"></output>
+      <input id="range" type="range" min="15" max="80" value="30"
+        title="How far below the loudest frequency still shows. Lower = only the strongest; higher = everything"></div>
+    <div class="slider"><span>Detail</span><output id="oDetail"></output>
+      <input id="detail" type="range" min="1" max="6" value="3"
+        title="Frequency bands per key. 1 = one value per key; more shows energy between keys"></div>
+    <div style="height:8px"></div>
+  </div>
+  <div class="row">
+    <select id="scheme" title="Colour scheme" aria-label="Colour scheme"></select>
+  </div>
+  <div class="swatch" id="swatch"></div>
+  <div class="scheme-note" id="schemeNote"></div>
+  <div class="row">
+    <button id="btnSmooth" title="Blend each segment into its neighbours">Smooth</button>
+    <button id="btnTint" title="Faintly show the palette on unlit segments">Tint</button>
+  </div>
+  <div class="row">
+    <button id="btnTheme">Dark</button>
+    <button id="btnLabels" class="on">Labels</button>
+    <button id="btnReverse" title="Put the highest notes at the centre (R)">Reverse</button>
+    <button id="btnFull" class="icon" title="Fullscreen (F)" aria-label="Fullscreen">&#x26F6;</button>
+  </div>
+  <details>
+    <summary>Tuning</summary>
+    <div class="slider"><span>Sensitivity</span><output id="oSens"></output>
+      <input id="sens" type="range" min="0" max="100" value="55"></div>
+    <div class="slider"><span>Max notes at once</span><output id="oPoly"></output>
+      <input id="poly" type="range" min="1" max="12" value="10"></div>
+    <div class="slider"><span>Release</span><output id="oRel"></output>
+      <input id="rel" type="range" min="30" max="1000" value="180"></div>
+    <div class="slider"><span>Noise gate</span><output id="oGate"></output>
+      <input id="gate" type="range" min="-90" max="-30" value="-70"></div>
+    <div class="slider"><span>Tuning (A4)</span><output id="oA4"></output>
+      <input id="a4" type="range" min="415" max="466" value="440"></div>
+  </details>
+  <div class="hint"><kbd>H</kbd> hide panel · <kbd>F</kbd> fullscreen · <kbd>M</kbd> notes/spectrum · <kbd>C</kbd> next colours · <kbd>G</kbd> smooth · <kbd>R</kbd> reverse</div>
+  <div class="meter" id="meter"></div>
+</div>
+<div class="readout" id="readout"></div>
+
+<script src="note-engine.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const TAU = Math.PI * 2, LOOPS = 7, SEGS = 12, KEYS = LOOPS * SEGS;
+// ---------------------------------------------------------------- colour schemes
+// Each scheme maps a *continuous* key position p (0 = A0, 83 = G#7) to RGB.
+// Discrete mode samples p at each key; smooth mode samples across each
+// segment from p−½ to p+½, so a segment's edge matches its neighbour's edge.
+const mod = (a, n) => ((a % n) + n) % n;
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function hsl(h, s, l) {
+  const f = (n) => { const k = mod(n + h / 30, 12), a = s * Math.min(l, 1 - l);
+    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
+  return [f(0), f(8), f(4)];
+}
+function ramp(stops, x, cyclic) {
+  const n = cyclic ? stops.length : stops.length - 1;
+  x = cyclic ? mod(x, 1) * n : Math.max(0, Math.min(1, x)) * n;
+  const i = Math.min(Math.floor(x), n - 1), f = x - i, a = stops[i], b = stops[(i + 1) % stops.length];
+  return a.map((v, j) => Math.round(v + (b[j] - v) * f));
+}
+const pcC = (p) => mod(Math.round(p) + 9, 12); // pitch class counted from C
+const SCRIABIN = ["#ff0000", "#8a2be2", "#ffd400", "#b0508c", "#7ec8eb", "#a50021",
+                  "#3d6bff", "#ff8c00", "#b57cf5", "#2ecc40", "#8f7a8a", "#5fa0ff"].map(hex); // C..B
+const PITCH = ["#3b1f8f", "#8e1fa3", "#d6246e", "#f45d2a", "#f9a21b", "#e8d92a"].map(hex);
+const AURORA = ["#12d6a0", "#12a6f0", "#5b5bff", "#c04dff"].map(hex);
+const SCHEMES = [
+  { id: "chromatic", name: "Chromatic wheel", smooth: true,
+    note: "Hue follows the note name, so every C is the same colour in every octave.",
+    at: (p) => hsl(mod(p, 12) * 30, 1, 0.5) },
+  { id: "fifths", name: "Circle of fifths", smooth: false,
+    note: "Notes a fifth apart get neighbouring hues: chords in one key look harmonious.",
+    at: (p) => hsl(mod(pcC(p) * 7, 12) * 30, 1, 0.5) },
+  { id: "scriabin", name: "Scriabin (synaesthesia)", smooth: false,
+    note: "Alexander Scriabin's 1911 colour keyboard for his piece Prometheus.",
+    at: (p) => SCRIABIN[pcC(p)] },
+  { id: "pitch", name: "Pitch height", smooth: true,
+    note: "Low notes are deep violet, high notes bright gold. Shows register, not note name.",
+    at: (p) => ramp(PITCH, p / (KEYS - 1)) },
+  { id: "aurora", name: "Aurora", smooth: true,
+    note: "A cool, four-colour cycle through each octave.",
+    at: (p) => ramp(AURORA, p / 12, true) },
+  { id: "mono", name: "Monochrome", smooth: true,
+    note: "One colour; only loudness shows. Clean for presentations.",
+    at: () => (state.dark ? [235, 235, 240] : [24, 24, 28]) },
+];
+const rgb = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+const scheme = () => SCHEMES.find((x) => x.id === state.scheme) || SCHEMES[0];
+const smoothOn = () => state.smooth && scheme().smooth;
+
+// ---------------------------------------------------------------- state
+const saved = JSON.parse(localStorage.getItem("spiral-viz") || "{}");
+const state = Object.assign({ mode: "notes", labels: true, dark: false, scheme: "chromatic", smooth: false, tint: false, reverse: false }, saved);
+const save = () => localStorage.setItem("spiral-viz", JSON.stringify(
+  { labels: state.labels, dark: state.dark, scheme: state.scheme, smooth: state.smooth, tint: state.tint, reverse: state.reverse }));
+let ctx = null, analyser = null, timeBuf = null, engine = null, source = null, stream = null;
+const tracker = new NoteEngine.NoteTracker(KEYS);
+// spectrum mode: per-band values 0..1 and the running peak they're normalised to
+const spec = { perKey: 3, range: 30, vals: new Float32Array(0), refDb: -100, paths: [], rgb: [] };
+const specLayer = document.createElement("canvas");
+const display = new Float32Array(KEYS);
+
+// ---------------------------------------------------------------- geometry
+// Archimedean spiral r = t/τ, 7 loops × 12 semitones; segment i sits between
+// the arm at angle t and the arm one turn further out, as in spiral.py.
+const canvas = $("c"), g = canvas.getContext("2d");
+const staticLayer = document.createElement("canvas");
+let segPaths = [], segCentres = [], segFill = [], segSolid = [], view = { s: 1, ox: 0, oy: 0, dpr: 1 };
+
+function world(t) { const r = t / TAU; return [r * Math.cos(t), r * Math.sin(t)]; }
+// Manim rotated the group by 270°; (x, y) → (y, −x), then flip y for screen.
+// Reversed, the picture is also mirrored left–right so that rising pitch still
+// turns the same way round (counter-clockwise) as in the normal layout.
+function toScreen([x, y]) { return [view.ox + (state.reverse ? -y : y) * view.s, view.oy + x * view.s]; }
+
+// Pitch ↔ spiral angle. Key i spans pitch i−½ … i+½. Normally pitch rises
+// outward along the arm; reversed, it rises inward (G#7 at the centre).
+const tOfP = (p) => ((state.reverse ? KEYS - 0.5 - p : p + 0.5) / SEGS) * TAU;
+const pOfT = (t) => (state.reverse ? KEYS - 0.5 - (t / TAU) * SEGS : (t / TAU) * SEGS - 0.5);
+const tRange = (p0, p1) => { const a = tOfP(p0), b = tOfP(p1); return a < b ? [a, b] : [b, a]; };
+
+function layout() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = innerWidth, H = innerHeight;
+  canvas.width = staticLayer.width = Math.round(W * dpr);
+  canvas.height = staticLayer.height = Math.round(H * dpr);
+  // bounding box of the spiral (rotated) to centre it like move_to(ORIGIN)
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let t = 0; t <= (LOOPS + 1) * TAU; t += 0.02) {
+    const [x, y] = world(t), X = state.reverse ? -y : y, Y = x; // screen-oriented coords
+    minX = Math.min(minX, X); maxX = Math.max(maxX, X); minY = Math.min(minY, Y); maxY = Math.max(maxY, Y);
+  }
+  const s = Math.min(W / (maxX - minX), H / (maxY - minY)) * 0.9 * dpr;
+  view = { s, dpr, ox: (W * dpr) / 2 - ((minX + maxX) / 2) * s, oy: (H * dpr) / 2 - ((minY + maxY) / 2) * s };
+
+  specLayer.width = canvas.width; specLayer.height = canvas.height;
+  segPaths = []; segCentres = [];
+  for (let i = 0; i < KEYS; i++) {
+    const [t0, t1] = tRange(i - 0.5, i + 0.5);
+    segPaths.push(wedge(t0, t1, 40));
+    const tm = (t0 + t1) / 2, rc = tm / TAU + 0.5;
+    segCentres.push({ tm, rc, pos: toScreen([rc * Math.cos(tm), rc * Math.sin(tm)]) });
+  }
+  buildSpectrumPaths();
+  buildColours();
+  drawStatic();
+}
+
+// The region between the spiral arm at angles ta..tb and the arm one turn out.
+function wedge(ta, tb, n) {
+  const p = new Path2D();
+  for (let i = 0; i <= n; i++) { const [x, y] = toScreen(world(ta + (tb - ta) * i / n)); i ? p.lineTo(x, y) : p.moveTo(x, y); }
+  for (let i = n; i >= 0; i--) { const [x, y] = toScreen(world(ta + (tb - ta) * i / n + TAU)); p.lineTo(x, y); }
+  p.closePath();
+  return p;
+}
+
+// Spectrum bands: each key split into perKey thin slices. Slices are filled
+// opaquely and overlap slightly, so no hairline seams appear between them.
+function buildSpectrumPaths() {
+  const R = spec.perKey, n = KEYS * R, step = TAU / (SEGS * R);
+  spec.paths = [];
+  for (let j = 0; j < n; j++) {
+    const [ta, tb] = tRange(j / R - 0.5, (j + 1) / R - 0.5);
+    spec.paths.push(wedge(ta, tb + step * 0.08, Math.max(4, Math.ceil(40 / R))));
+  }
+  if (spec.vals.length !== n) spec.vals = new Float32Array(n);
+}
+
+function buildColours() {
+  const sc = scheme(), smooth = smoothOn(), [cx, cy] = toScreen([0, 0]);
+  segSolid = []; segFill = [];
+  for (let i = 0; i < KEYS; i++) {
+    segSolid.push(rgb(sc.at(i)));
+    if (!smooth) { segFill.push(segSolid[i]); continue; }
+    // Segment i spans spiral angles t0..t1. Spiral angle t points along screen
+    // angle π/2 − t (π/2 + t when mirrored), and conic gradients sweep with
+    // increasing screen angle, so start from whichever end comes first.
+    const [t0, t1] = tRange(i - 0.5, i + 0.5), steps = 8, span = TAU / SEGS;
+    const grad = g.createConicGradient(state.reverse ? Math.PI / 2 + t0 : Math.PI / 2 - t1, cx, cy);
+    for (let k = 0; k <= steps; k++) {
+      const t = state.reverse ? t0 + (k / steps) * span : t1 - (k / steps) * span;
+      grad.addColorStop(k / steps / SEGS, rgb(sc.at(pOfT(t))));
+    }
+    segFill.push(grad);
+  }
+  // spectrum band colours: band j sits at pitch (j+½)/R − ½ (key centres on whole numbers)
+  const R = spec.perKey;
+  spec.rgb = [];
+  for (let j = 0; j < KEYS * R; j++) {
+    const p = (j + 0.5) / R - 0.5;
+    spec.rgb.push(sc.at(smooth ? p : Math.round(p)));
+  }
+  updateSwatch();
+}
+
+function updateSwatch() {
+  const sc = scheme(), smooth = smoothOn(), stops = [];
+  for (let i = 0; i < KEYS; i++) {
+    const a = (i / KEYS) * 100, b = ((i + 1) / KEYS) * 100;
+    if (smooth) stops.push(`${rgb(sc.at(i))} ${((a + b) / 2).toFixed(2)}%`);
+    else stops.push(`${segSolid[i]} ${a.toFixed(2)}% ${b.toFixed(2)}%`);
+  }
+  $("swatch").style.background = `linear-gradient(90deg, ${stops.join(",")})`;
+  $("schemeNote").textContent = sc.note;
+  $("btnSmooth").disabled = !sc.smooth;
+  $("btnSmooth").title = sc.smooth ? "Blend each segment into its neighbours"
+    : "Not available: neighbouring keys in this scheme have unrelated colours";
+  $("btnSmooth").classList.toggle("on", smoothOn());
+  $("btnTint").classList.toggle("on", state.tint);
+}
+
+function drawStatic() {
+  const c = staticLayer.getContext("2d"), { s } = view;
+  c.clearRect(0, 0, staticLayer.width, staticLayer.height);
+  const css = getComputedStyle(document.body);
+  // spiral arm
+  c.beginPath();
+  for (let t = 0; t <= (LOOPS + 1) * TAU; t += 0.01) { const [x, y] = toScreen(world(t)); t ? c.lineTo(x, y) : c.moveTo(x, y); }
+  c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = Math.max(1, s * 0.018); c.lineJoin = "round"; c.stroke();
+  if (!state.labels) return;
+  // labels, running radially and flipped so none are upside down
+  c.fillStyle = css.getPropertyValue("--ink"); c.textAlign = "center"; c.textBaseline = "middle";
+  const [cx, cy] = toScreen([0, 0]);
+  segCentres.forEach(({ rc, pos }, i) => {
+    const px = Math.min(s * 0.19, s * rc * (TAU / SEGS) * 0.8);
+    if (px < 5) return;
+    let a = Math.atan2(pos[1] - cy, pos[0] - cx); // radial direction on screen
+    if (Math.cos(a) < 0) a += Math.PI;
+    c.save(); c.translate(pos[0], pos[1]); c.rotate(a);
+    c.font = `500 ${px}px system-ui, sans-serif`;
+    c.fillText(NoteEngine.pianoLabel(i), 0, 0);
+    c.restore();
+  });
+}
+
+// ---------------------------------------------------------------- render loop
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  let vals = null;
+  if (analyser) {
+    analyser.getFloatTimeDomainData(timeBuf);
+    let r;
+    if (state.mode === "notes") { r = engine.analyze(timeBuf); vals = tracker.update(r.notes, dt); }
+    else { r = engine.spectrum(timeBuf, spec.perKey); updateSpectrum(r.db, dt); }
+    $("meter").style.width = Math.max(0, Math.min(100, (r.levelDb + 70) * 1.6)) + "%";
+  }
+  const k = 1 - Math.exp(-dt / 0.25);
+  for (let i = 0; i < KEYS; i++) display[i] = vals ? vals[i] : display[i] * (1 - k);
+  if (!analyser || state.mode !== "spectrum") for (let j = 0; j < spec.vals.length; j++) spec.vals[j] *= 1 - k;
+  draw();
+  requestAnimationFrame(frame);
+}
+
+// Normalised intensity: 0 dB = the loudest band (tracked with a peak hold that
+// relaxes 6 dB/s), fading to nothing `range` dB below it. Nothing is
+// thresholded or removed apart from the noise gate.
+function updateSpectrum(db, dt) {
+  let peak = -200;
+  for (let j = 0; j < db.length; j++) if (db[j] > peak) peak = db[j];
+  spec.refDb = Math.max(peak, spec.refDb - 6 * dt);
+  const gate = +$("gate").value, lo = spec.refDb - spec.range;
+  const ka = 1 - Math.exp(-dt / 0.02), kr = 1 - Math.exp(-dt / tracker.opts.release);
+  for (let j = 0; j < db.length; j++) {
+    const target = db[j] < gate ? 0 : Math.max(0, Math.min(1, (db[j] - lo) / spec.range));
+    const v = spec.vals[j];
+    spec.vals[j] = v + (target - v) * (target > v ? ka : kr);
+  }
+}
+
+function drawSpectrum() {
+  const bg = state.dark ? [12, 12, 16] : [255, 255, 255];
+  const floor = state.tint ? (state.dark ? 0.1 : 0.14) : 0;
+  const c = state.dark ? specLayer.getContext("2d") : g;
+  if (state.dark) c.clearRect(0, 0, specLayer.width, specLayer.height);
+  for (let j = 0; j < spec.vals.length; j++) {
+    const v = Math.max(spec.vals[j], floor);
+    if (v < 0.01) continue;
+    const col = spec.rgb[j];
+    c.fillStyle = `rgb(${bg[0] + (col[0] - bg[0]) * v},${bg[1] + (col[1] - bg[1]) * v},${bg[2] + (col[2] - bg[2]) * v})`;
+    c.fill(spec.paths[j]);
+  }
+  if (state.dark) { // soft glow: a blurred copy added underneath
+    g.globalCompositeOperation = "lighter";
+    g.filter = `blur(${10 * view.dpr}px)`; g.drawImage(specLayer, 0, 0);
+    g.filter = "none"; g.drawImage(specLayer, 0, 0);
+    g.globalCompositeOperation = "source-over";
+  }
+}
+
+function draw() {
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  if (state.mode === "spectrum") { drawSpectrum(); g.drawImage(staticLayer, 0, 0); updateReadout(); return; }
+  if (state.dark) g.globalCompositeOperation = "lighter";
+  const floor = state.tint ? (state.dark ? 0.1 : 0.14) : 0;
+  for (let i = 0; i < KEYS; i++) {
+    const v = Math.max(display[i], floor);
+    if (v < 0.01) continue;
+    g.globalAlpha = Math.min(1, v);
+    g.fillStyle = segFill[i];
+    if (state.dark) { g.shadowColor = segSolid[i]; g.shadowBlur = v > floor ? 24 * view.dpr * v : 0; }
+    g.fill(segPaths[i]);
+  }
+  g.globalAlpha = 1; g.shadowBlur = 0; g.globalCompositeOperation = "source-over";
+  g.drawImage(staticLayer, 0, 0);
+  updateReadout();
+}
+
+let readoutKey = "";
+function updateReadout() {
+  const on = [];
+  if (state.mode === "notes") for (let i = 0; i < KEYS; i++) if (display[i] > 0.45) on.push(i);
+  const key = on.join(",");
+  if (key === readoutKey) return;
+  readoutKey = key;
+  const sc = scheme();
+  $("readout").innerHTML = on.map((i) => {
+    const c = sc.at(i), lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    return `<span class="chip" style="background:${rgb(c)};color:${lum > 150 ? "#111" : "#fff"}">${NoteEngine.pianoLabel(i)}</span>`;
+  }).join("");
+}
+
+// ---------------------------------------------------------------- audio sources
+async function ensureContext() {
+  if (!ctx) {
+    ctx = new AudioContext({ latencyHint: "interactive" });
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 32768; // used only as a ring buffer of the last ~0.7 s
+    timeBuf = new Float32Array(analyser.fftSize);
+    engine = new NoteEngine(ctx.sampleRate);
+    applySettings();
+  }
+  if (ctx.state === "suspended") await ctx.resume();
+}
+
+function stopSource() {
+  // disconnect from the analyser only: the file player must stay wired to the speakers
+  if (source) { try { source.disconnect(analyser); } catch (e) {} source = null; }
+  if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  ["btnTab", "btnMic"].forEach((id) => $(id).classList.remove("on"));
+}
+
+function setStatus(msg, err = false) { const s = $("status"); s.textContent = msg; s.classList.toggle("err", err); }
+
+function useStream(s, btn, label) {
+  stream = s;
+  source = ctx.createMediaStreamSource(s);
+  source.connect(analyser); // not to the speakers: the tab already plays itself
+  $(btn).classList.add("on");
+  setStatus(label);
+  s.getAudioTracks()[0].addEventListener("ended", () => { if (stream === s) { stopSource(); setStatus("Capture ended."); } });
+}
+
+$("btnTab").onclick = async () => {
+  if ($("btnTab").classList.contains("on")) { stopSource(); setStatus("Stopped."); return; }
+  if (!navigator.mediaDevices?.getDisplayMedia) return setStatus("This browser can't capture tab audio. Use Chrome or Edge.", true);
+  try {
+    await ensureContext();
+    const s = await navigator.mediaDevices.getDisplayMedia({
+      video: true, // Chrome requires video to offer the tab picker
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+      preferCurrentTab: false, selfBrowserSurface: "exclude", surfaceSwitching: "include", systemAudio: "include",
+    });
+    if (!s.getAudioTracks().length) {
+      s.getTracks().forEach((t) => t.stop());
+      return setStatus("No audio was shared. Pick a tab and keep “Also share tab audio” switched on.", true);
+    }
+    stopSource(); pausePlayer();
+    useStream(s, "btnTab", "Listening to shared tab audio.");
+  } catch (e) {
+    setStatus(e.name === "NotAllowedError" ? "Sharing was cancelled." : "Couldn't capture: " + e.message, e.name !== "NotAllowedError");
+  }
+};
+
+$("btnMic").onclick = async () => {
+  if ($("btnMic").classList.contains("on")) { stopSource(); setStatus("Stopped."); return; }
+  try {
+    await ensureContext();
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    stopSource(); pausePlayer();
+    useStream(s, "btnMic", "Listening to the microphone.");
+  } catch (e) { setStatus("Microphone unavailable: " + e.message, true); }
+};
+
+const player = $("player");
+let playerSource = null;
+function pausePlayer() { player.pause(); }
+async function playFile(file) {
+  await ensureContext();
+  stopSource();
+  if (player.src) URL.revokeObjectURL(player.src);
+  player.src = URL.createObjectURL(file);
+  player.classList.add("show");
+  if (!playerSource) { playerSource = ctx.createMediaElementSource(player); playerSource.connect(ctx.destination); }
+  source = playerSource; source.connect(analyser);
+  setStatus("Playing " + file.name);
+  player.play().catch(() => {});
+}
+$("file").onchange = (e) => e.target.files[0] && playFile(e.target.files[0]);
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) playFile(f); });
+
+// ---------------------------------------------------------------- controls
+function setMode(m) {
+  state.mode = m;
+  $("modeNotes").classList.toggle("on", m === "notes");
+  $("modeSpec").classList.toggle("on", m === "spectrum");
+  $("specOpts").hidden = m !== "spectrum";
+}
+$("modeNotes").onclick = () => setMode("notes");
+$("modeSpec").onclick = () => setMode("spectrum");
+function applyLook() {
+  document.body.classList.toggle("dark", state.dark);
+  $("btnTheme").textContent = state.dark ? "Light" : "Dark";
+  $("btnLabels").classList.toggle("on", state.labels);
+  $("btnReverse").classList.toggle("on", state.reverse);
+  $("scheme").value = scheme().id;
+  readoutKey = null; // recolour the chips
+  buildColours(); drawStatic(); save();
+}
+SCHEMES.forEach((x) => $("scheme").add(new Option(x.name, x.id)));
+$("scheme").onchange = (e) => { state.scheme = e.target.value; applyLook(); };
+$("btnSmooth").onclick = () => { state.smooth = !state.smooth; applyLook(); };
+$("btnTint").onclick = () => { state.tint = !state.tint; applyLook(); };
+$("btnTheme").onclick = () => { state.dark = !state.dark; applyLook(); };
+$("btnLabels").onclick = () => { state.labels = !state.labels; applyLook(); };
+const toggleReverse = () => { state.reverse = !state.reverse; layout(); applyLook(); };
+$("btnReverse").onclick = toggleReverse;
+const toggleFull = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+$("btnFull").onclick = toggleFull;
+addEventListener("keydown", (e) => {
+  if ((e.target.tagName === "INPUT" && e.target.type !== "range") || e.target.tagName === "SELECT") return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "h") document.body.classList.toggle("ui-hidden");
+  else if (k === "f") toggleFull();
+  else if (k === "m") setMode(state.mode === "notes" ? "spectrum" : "notes");
+  else if (k === "c") {
+    const i = SCHEMES.indexOf(scheme());
+    state.scheme = SCHEMES[(i + (e.shiftKey ? SCHEMES.length - 1 : 1)) % SCHEMES.length].id; applyLook();
+  } else if (k === "g") { state.smooth = !state.smooth; applyLook(); }
+  else if (k === "r") toggleReverse();
+});
+
+function applySettings() {
+  const sens = +$("sens").value / 100;               // 0..1
+  const stopRatio = 0.45 * Math.pow(1 - sens, 1.4) + 0.04;  // 55 → ≈0.18 (tuned default)
+  const poly = +$("poly").value, rel = +$("rel").value, gate = +$("gate").value, a4 = +$("a4").value;
+  $("oSens").textContent = Math.round(sens * 100);
+  $("oPoly").textContent = poly;
+  $("oRel").textContent = rel + " ms";
+  $("oGate").textContent = gate + " dB";
+  $("oA4").textContent = a4 + " Hz";
+  tracker.opts.release = rel / 1000;
+  spec.range = +$("range").value;
+  $("oRange").textContent = spec.range + " dB";
+  const R = +$("detail").value;
+  $("oDetail").textContent = R === 1 ? "1 per key" : R + " bands per key";
+  if (R !== spec.perKey) { spec.perKey = R; if (segPaths.length) { buildSpectrumPaths(); buildColours(); } }
+  if (engine) engine.setOptions({ stopRatio, maxPolyphony: poly, gateDb: gate, a4 });
+}
+["sens", "poly", "rel", "gate", "a4", "range", "detail"].forEach((id) => $(id).addEventListener("input", applySettings));
+applySettings();
+
+addEventListener("resize", layout);
+layout();
+applyLook();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
