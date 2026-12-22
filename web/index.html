@@ -334,9 +334,12 @@ function layout() {
 }
 
 // The region between the spiral arm at angles ta..tb and the arm one turn out.
+// In the first turn there is no arm inside, so the inner edge is the centre
+// itself: the innermost ring's segments are pie slices with no hole between them.
+const inner = (t) => (t < TAU - 1e-9 ? [0, 0] : world(t));
 function wedge(ta, tb, n) {
   const p = new Path2D();
-  for (let i = 0; i <= n; i++) { const [x, y] = toScreen(world(ta + (tb - ta) * i / n)); i ? p.lineTo(x, y) : p.moveTo(x, y); }
+  for (let i = 0; i <= n; i++) { const [x, y] = toScreen(inner(ta + (tb - ta) * i / n)); i ? p.lineTo(x, y) : p.moveTo(x, y); }
   for (let i = n; i >= 0; i--) { const [x, y] = toScreen(world(ta + (tb - ta) * i / n + TAU)); p.lineTo(x, y); }
   p.closePath();
   return p;
@@ -413,7 +416,8 @@ function drawStatic() {
   // spiral arm
   if (state.spiral && !isHeat()) {
     c.beginPath();
-    for (let t = 0; t <= (LOOPS + 1) * TAU; t += 0.01) { const [x, y] = toScreen(world(t)); t ? c.lineTo(x, y) : c.moveTo(x, y); }
+    // from the end of the first turn: inside it the innermost segments reach the centre
+    for (let t = TAU; t <= (LOOPS + 1) * TAU; t += 0.01) { const [x, y] = toScreen(world(t)); t > TAU ? c.lineTo(x, y) : c.moveTo(x, y); }
     c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = Math.max(1, s * 0.018); c.lineJoin = "round"; c.stroke();
   }
   // labels are drawn every frame (drawLabels) so their ink can follow the fill
@@ -636,6 +640,11 @@ function buildHeatGeometry() {
       const r = Math.hypot(wx, wy), th = mod(Math.atan2(wy, wx), TAU);
       const fr = r - 0.5 - th / TAU, k0 = Math.floor(fr), t = th + k0 * TAU;
       pA = pOfT(t); pB = pOfT(t + TAU); f = fr - k0; rad = (r - R_MIN) / span;
+      // inside the innermost nodes / outside the outermost, there is no node
+      // line on that side: hold the nearest ring's key, so the inner ring's
+      // colours run right into the centre
+      if (t < 0) pA = pB;
+      else if (t + TAU > LOOPS * TAU) pB = pA;
     } else {
       const { c, x, y } = heat.grid;
       const u = clamp((X - x) / c - 0.5, -0.5, SEGS - 0.5);
