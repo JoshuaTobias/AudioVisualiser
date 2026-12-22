@@ -566,7 +566,8 @@ function drawLabels() {
     const L = segLabels[i];
     if (!L) continue;
     const under = keyShown[i];
-    g.fillStyle = under === BG ? "rgba(238,238,242,.55)" : inkFor(under);
+    // barely lit keys keep the dim ink, so labels don't flash bright at a trace of colour
+    g.fillStyle = under[0] < BG[0] + 0.15 ? "rgba(238,238,242,.55)" : inkFor(under);
     g.save(); g.translate(L.x, L.y); g.rotate(L.a);
     g.font = L.font; g.fillText(L.text, 0, 0);
     g.restore();
@@ -638,7 +639,8 @@ function buildHeatGeometry() {
       // undo toScreen, then find the arm turn (k0) just inside this pixel's radius
       const wx = (Y - view.oy) / view.s, wy = (flip * (X - view.ox)) / view.s;
       const r = Math.hypot(wx, wy), th = mod(Math.atan2(wy, wx), TAU);
-      const fr = r - 0.5 - th / TAU, k0 = Math.floor(fr), t = th + k0 * TAU;
+      // (clamped: right at the centre or past the edge, keep to the first/last turn)
+      const fr = r - 0.5 - th / TAU, k0 = clamp(Math.floor(fr), -1, LOOPS - 1), t = th + k0 * TAU;
       pA = pOfT(t); pB = pOfT(t + TAU); f = fr - k0; rad = (r - R_MIN) / span;
       // inside the innermost nodes / outside the outermost, there is no node
       // line on that side: hold the nearest ring's key, so the inner ring's

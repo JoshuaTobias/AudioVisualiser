@@ -9,6 +9,15 @@ so the same note in different octaves lines up along a ray from the centre.
 Chords, scales and melodies make recognisable shapes, and it works with any
 instrument, not only piano.
 
+![The visualiser playing a song, with the menu open](docs/screenshots/interface.jpg)
+
+| | |
+|:---:|:---:|
+| ![Rings view](docs/screenshots/rings.jpg) | ![Heatmap view](docs/screenshots/heatmap.jpg) |
+| **Rings**, in Notes mode: one segment per detected note, with the notes listed underneath | **Heatmap**, in Spectrum mode with the Pitch height colours: keys and octaves blend into one field |
+| ![Grid view](docs/screenshots/grid.jpg) | ![Spectrum mode](docs/screenshots/spectrum.jpg) |
+| **Grid**, with Blend layers on: each column is one key, and its octaves join up | **Spectrum** mode with Smooth on and the spiral line hidden |
+
 The project started as a [Manim](https://www.manim.community/) script
 (`spiral.py`) that rendered the spiral as a video from a MIDI file. The web
 version does the same thing in real time from ordinary audio.
